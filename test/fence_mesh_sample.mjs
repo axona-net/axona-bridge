@@ -6,7 +6,9 @@
 //      most ids a kernel keeps from one list, AxonaPeer BOOTSTRAP_SAMPLE_MAX).
 //   B. SAMPLER. Only lowercase 66-hex outside the 0xFF (bridge) region; never
 //      the excluded id; never an id the registry already offered; never a
-//      duplicate; at most n; uniform enough; empty pool or n 0 → [].
+//      duplicate; at most n; uniform enough; empty pool or n 0 → []. Region
+//      (MS-2): up to floor(n/2) region-mates lead. Compose (MS-1): mesh first,
+//      registry after, no repeats, cut at 16, fromRegistry counts what stays.
 //   C. meshPeerIds. Reads the MESH transport's boundPeers (bigints → 66-hex),
 //      [] with no mesh transport, [] when boundPeers throws.
 //   D. THROUGH A REAL BRIDGE CHILD, flag on, no mesh: the peer-list carries no
@@ -17,7 +19,8 @@
 //      list carries `graduated`.
 //   F. STATICS. Both peer-list sites take their field from
 //      introductionSample; the sample never enters `peers`; the P1.b gate
-//      reads only the registry part (fromRegistry).
+//      reads only the registry part (fromRegistry); on, the function passes
+//      the claimed region and composes under MESH_SAMPLE_MAX.
 //
 // NOT covered here (needs a bridge with a live mesh): a kernel client
 // receiving mesh ids and dialing them through the bridge channel. That is the
@@ -26,12 +29,13 @@
 // Mutants (each run by hand 2026-12-02, each caught): drop the 0xFF filter
 // → B1; drop `taken` → B4; read the door transport instead of the mesh → C1;
 // write the sample into `peers` → F2; pass the combined length to
-// recordIntroduction → F3; allow R 17 → A5.
+// recordIntroduction → F3; allow R 17 → A5. Revision (Orion e9f81bec): drop
+// the region reserve → B10; registry before mesh → B14; drop the cut → B14.
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { KERNEL_VERSION, WIRE_VERSION } from '@axona/protocol';
-import { resolveMeshSample, sampleMeshPeers, isMeshCandidate, MeshSampleStats, MESH_SAMPLE_MAX, MESH_SAMPLE_DEFAULTS } from '../src/mesh_sample.js';
+import { resolveMeshSample, sampleMeshPeers, composeIntroduction, isMeshCandidate, MeshSampleStats, MESH_SAMPLE_MAX, MESH_SAMPLE_DEFAULTS } from '../src/mesh_sample.js';
 import { BridgeAxonaNode } from '../src/bridge_axona_node.js';
 
 let passed = 0, failed = 0;
@@ -102,6 +106,24 @@ function rawPeerList(port) {
     let k = 0; const rand = () => ((k++ * 7919) % 1000) / 1000;
     const a = sampleMeshPeers(relays, 5, { rand }); k = 0; const b = sampleMeshPeers(relays, 5, { rand });
     check('B8 rand is injectable (same sequence → same sample)', JSON.stringify(a) === JSON.stringify(b));
+    // MS-2 (Orion e9f81bec): region-mates first, up to floor(n/2).
+    const grizzly = Array.from({ length: 4 }, (_, i) => hexN(500 + i, '80'));
+    const mixed = [...relays, ...grizzly];
+    const okReserve = Array.from({ length: 200 }).every(() => { const r = sampleMeshPeers(mixed, 8, { region: '80' }); return r.length === 8 && r.slice(0, 4).every(id => id.startsWith('80')) && new Set(r).size === 8; });
+    check('B10 region "80": the first floor(8/2)=4 slots are all region-mates (200 draws), 8 distinct', okReserve);
+    const oneMate = sampleMeshPeers([...relays, grizzly[0]], 8, { region: '80' });
+    check('B11 fewer mates than the reserve: the mate leads, the rest fill uniformly, 8 total', oneMate.length === 8 && oneMate[0] === grizzly[0] && oneMate.slice(1).every(id => relays.includes(id)));
+    check('B12 region null / malformed / "ff" → plain uniform draw, no throw', [null, 'zz', '8', 'ff', 42].every(rg => sampleMeshPeers(mixed, 8, { region: rg }).length === 8));
+    const reserveCap = sampleMeshPeers(mixed, 3, { region: '80' });
+    check('B13 odd n: reserve is floor(3/2)=1 mate, 3 total', reserveCap.length === 3 && reserveCap[0].startsWith('80'));
+    // MS-1 (Orion e9f81bec): mesh first, registry after, cut at 16.
+    const reg16 = Array.from({ length: 16 }, (_, i) => hexN(700 + i, '89'));
+    const mesh8 = relays.slice(0, 8);
+    const c1 = composeIntroduction(mesh8, reg16, MESH_SAMPLE_MAX);
+    check('B14 compose: 8 mesh + 16 registry → 16 ids, mesh first, fromRegistry 8', c1.ids.length === 16 && JSON.stringify(c1.ids.slice(0, 8)) === JSON.stringify(mesh8) && c1.fromRegistry === 8 && c1.ids.slice(8).every(id => reg16.includes(id)));
+    const c2 = composeIntroduction(mesh8.slice(0, 3), [mesh8[0], reg16[0]], 16);
+    check('B15 compose: a registry id already offered by the mesh is not repeated nor counted', c2.ids.length === 4 && c2.fromRegistry === 1 && new Set(c2.ids).size === 4);
+    check('B16 compose: no mesh → registry alone (all counted); empty both → []', composeIntroduction([], reg16.slice(0, 3)).fromRegistry === 3 && composeIntroduction([], []).ids.length === 0);
     const st = new MeshSampleStats(); st.record(0, 0); st.record(3, 10); st.record(0, 10);
     const ss = st.status();
     check('B9 stats: lists, withSample, idsSent, noMesh, last; no id', ss.lists === 3 && ss.withSample === 1 && ss.idsSent === 3 && ss.noMesh === 1 && ss.lastSize === 0 && ss.lastPool === 10 && !JSON.stringify(ss).match(/[0-9a-f]{66}/));
@@ -154,6 +176,8 @@ function rawPeerList(port) {
     check('F1 both peer-list sites take the field from introductionSample', sites.length === 2 && !/graduatedRegistry\.sample\(GRADUATED_SAMPLE\.rSample, \{ exclude: connNodeHex\(id\) \}\)/.test(src), `sites ${sites.length}`);
     check('F2 the sample never enters `peers` (every peer-list frame keeps peers: admittedPeers)', !/peers:\s*graduatedSample/.test(src) && !/admittedPeers\s*=\s*admittedPeers\.concat\(graduatedSample/.test(src) && (src.match(/type: 'peer-list', peers: admittedPeers, graduated: graduatedSample/g) || []).length === 2);
     check('F3 the P1.b gate reads only the registry part', (src.match(/recordIntroduction\(conn, admittedPeers, fromRegistry > 0\)/g) || []).length === 2);
+    const fn = src.slice(src.indexOf('function introductionSample('), src.indexOf('\n}\n', src.indexOf('function introductionSample(')));
+    check('F4 on: introductionSample passes the claimed region and composes mesh-first under MESH_SAMPLE_MAX', /sampleMeshPeers\(pool, MESH_SAMPLE\.r, \{ exclude, region \}\)/.test(fn) && /claimedRegion/.test(fn) && /return composeIntroduction\(fromMesh, fromRegistry, MESH_SAMPLE_MAX\);/.test(fn) && !/fromRegistry\.concat\(fromMesh\)/.test(fn));
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

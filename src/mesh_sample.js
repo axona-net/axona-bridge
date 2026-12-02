@@ -24,8 +24,14 @@
 // WHAT IT EXCLUDES. Any id in the 0xFF pseudo-region (a bridge; David
 // 2026-11-12: no node selects the 0xFF region for anything that would make a
 // bridge carry load it should not), the newcomer's own id when the bridge
-// knows it, anything that is not lowercase 66-hex. The registry sample (P1.a)
-// keeps priority; the mesh sample fills what is left of R.
+// knows it, anything that is not lowercase 66-hex.
+//
+// ORDER AND BOUND (Orion e9f81bec, MS-1 and MS-2). Mesh ids come FIRST, then
+// the P1.a registry sample, and the whole field is cut at MESH_SAMPLE_MAX: a
+// kernel keeps the first 16, and a live open channel beats a historical door
+// graduate. Inside the mesh sample, up to floor(R/2) slots go to ids in the
+// newcomer's claimed region, listed first (the kernel dials in order), as the
+// nursery orders same-region first (#362); the rest are uniform over the pool.
 //
 // Nothing here sends a frame or reads a socket: the server supplies the ids.
 
@@ -69,16 +75,29 @@ export function isMeshCandidate(v) {
   return typeof v === 'string' && HEX66.test(v) && !v.startsWith(BRIDGE_REGION_PREFIX);
 }
 
+/** Partial Fisher–Yates in place: the first min(n, a.length) slots are a uniform sample. */
+function drawInPlace(a, n, rand) {
+  const k = Math.min(n, a.length);
+  for (let i = 0; i < k; i++) {
+    const j = i + Math.floor(rand() * (a.length - i));
+    const t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a.slice(0, k);
+}
+
 /**
- * Draw up to `n` ids uniformly without replacement from `ids`, keeping only
- * mesh candidates, never `exclude`, never an id already in `taken`, never a
- * duplicate. `rand` is injectable for the fence.
+ * Draw up to `n` ids without replacement from `ids`, keeping only mesh
+ * candidates, never `exclude`, never an id already in `taken`, never a
+ * duplicate. With `region` (a two-hex region byte, the newcomer's claim), up
+ * to floor(n/2) slots go first to ids of that region, drawn uniformly among
+ * them, and they lead the result; the remaining slots are drawn uniformly from
+ * everything not yet chosen. `rand` is injectable for the fence.
  * @param {Iterable<string>} ids
  * @param {number} n
- * @param {{ exclude?: string|null, taken?: Iterable<string>, rand?: () => number }} [opts]
+ * @param {{ exclude?: string|null, taken?: Iterable<string>, region?: string|null, rand?: () => number }} [opts]
  * @returns {string[]}
  */
-export function sampleMeshPeers(ids, n, { exclude = null, taken = [], rand = Math.random } = {}) {
+export function sampleMeshPeers(ids, n, { exclude = null, taken = [], region = null, rand = Math.random } = {}) {
   if (!Number.isInteger(n) || n <= 0) return [];
   const skip = new Set(taken);
   if (exclude) skip.add(exclude);
@@ -88,13 +107,30 @@ export function sampleMeshPeers(ids, n, { exclude = null, taken = [], rand = Mat
     if (!isMeshCandidate(id) || skip.has(id) || seen.has(id)) continue;
     seen.add(id); pool.push(id);
   }
-  // Partial Fisher–Yates: the first min(n, pool.length) slots are the sample.
-  const k = Math.min(n, pool.length);
-  for (let i = 0; i < k; i++) {
-    const j = i + Math.floor(rand() * (pool.length - i));
-    const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
-  }
-  return pool.slice(0, k);
+  const reg = (typeof region === 'string' && /^[0-9a-f]{2}$/.test(region) && region !== BRIDGE_REGION_PREFIX) ? region : null;
+  if (!reg) return drawInPlace(pool, n, rand);
+  const mates = pool.filter(id => id.startsWith(reg));
+  const first = drawInPlace(mates, Math.floor(n / 2), rand);
+  const chosen = new Set(first);
+  const rest = pool.filter(id => !chosen.has(id));
+  return first.concat(drawInPlace(rest, n - first.length, rand));
+}
+
+/**
+ * The `graduated` field for one peer-list when the mesh sample is on: mesh ids
+ * first, then registry ids not already present, cut at `cap`. Returns the
+ * field and how many of its ids came from the registry (the P1.b gate reads
+ * only that part).
+ * @param {string[]} fromMesh
+ * @param {string[]} fromRegistry
+ * @param {number} cap
+ * @returns {{ ids: string[], fromRegistry: number }}
+ */
+export function composeIntroduction(fromMesh, fromRegistry, cap = MESH_SAMPLE_MAX) {
+  const ids = []; const seen = new Set(); let reg = 0;
+  for (const id of fromMesh ?? []) { if (ids.length >= cap) break; if (!seen.has(id)) { seen.add(id); ids.push(id); } }
+  for (const id of fromRegistry ?? []) { if (ids.length >= cap) break; if (!seen.has(id)) { seen.add(id); ids.push(id); reg++; } }
+  return { ids, fromRegistry: reg };
 }
 
 /** Counters for the operator /healthz. Sizes only; never an id. */

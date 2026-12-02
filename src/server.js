@@ -53,7 +53,7 @@ import { idToHex }         from './identity.js';
 import { selectAnchors, orderSameRegionFirst, claimedRegion } from './anchor_select.js';
 import { selectGraduate }  from './graduation_select.js';
 import { resolveGraduatedSample, GraduatedRegistry } from './graduated_registry.js';
-import { resolveMeshSample, sampleMeshPeers, MeshSampleStats } from './mesh_sample.js';
+import { resolveMeshSample, sampleMeshPeers, composeIntroduction, MeshSampleStats, MESH_SAMPLE_MAX } from './mesh_sample.js';
 import { installKernelLog, kernelLogOn, latTraceOn, safeContext } from './kernel_log.js';
 import { KERNEL_VERSION, makeNonce } from '@axona/protocol';
 // The discharge threshold a role's lastReplicaAgeMs is read against. Shipped on
@@ -510,10 +510,12 @@ function noteGraduated(nh, now) { if (graduatedRegistry && nh) graduatedRegistry
 const MESH_SAMPLE = resolveMeshSample(process.env);
 const meshSampleStats = MESH_SAMPLE.on ? new MeshSampleStats() : null;
 /**
- * The `graduated` field for one peer-list: the registry sample first (P1.a),
- * then mesh ids up to MESH_SAMPLE.r more, never the newcomer, never a
- * duplicate. Returns { ids, fromRegistry } so the P1.b gate keeps reading
- * only the registry's part.
+ * The `graduated` field for one peer-list. Off: the registry sample alone
+ * (P1.a, unchanged). On (Orion e9f81bec MS-1/MS-2): up to MESH_SAMPLE.r mesh
+ * ids first, region-mates of the newcomer's claimed region leading, then the
+ * registry ids not already present, the whole field cut at MESH_SAMPLE_MAX
+ * (16, what a kernel keeps). Returns { ids, fromRegistry } so the P1.b gate
+ * keeps reading only the registry's part.
  */
 function introductionSample(connId) {
   const exclude = connNodeHex(connId);
@@ -521,9 +523,10 @@ function introductionSample(connId) {
   if (!MESH_SAMPLE.on) return { ids: fromRegistry, fromRegistry: fromRegistry.length };
   let pool = [];
   try { pool = bridgeNode.meshPeerIds?.() ?? []; } catch { pool = []; }
-  const fromMesh = sampleMeshPeers(pool, MESH_SAMPLE.r, { exclude, taken: fromRegistry });
+  const region = connections.get(connId)?.claimedRegion ?? null;
+  const fromMesh = sampleMeshPeers(pool, MESH_SAMPLE.r, { exclude, region });
   meshSampleStats.record(fromMesh.length, pool.length);
-  return { ids: fromRegistry.concat(fromMesh), fromRegistry: fromRegistry.length };
+  return composeIntroduction(fromMesh, fromRegistry, MESH_SAMPLE_MAX);
 }
 // P1.b (same packet): the GRADUATION GATE. A newcomer is graduated on
 // vitality or uptime only if its introduction REACHED outside its cohort: an
