@@ -535,6 +535,22 @@ export class BridgeAxonaNode {
   /** server.js: the socket closed with 4200 because the channel bound. */
   noteBootstrapSocketClosed(connId) { this._sbStats.socketsClosedBootstrap++; this._log('door-socket-released', { connId }); }
 
+  /**
+   * Mesh sample (2.196.0): the hex node ids of every peer this bridge holds
+   * an OPEN, BOUND channel to on its mesh transport (the uplink), as
+   * lowercase 66-hex. Empty when there is no mesh. The caller filters and
+   * samples (mesh_sample.js); nothing here decides who is offered.
+   * @returns {string[]}
+   */
+  meshPeerIds() {
+    const t = this._meshTransport();
+    if (typeof t?.boundPeers !== 'function') return [];
+    const out = [];
+    try { for (const p of t.boundPeers()) if (typeof p === 'bigint') out.push(idToHex(p)); }
+    catch { return []; }
+    return out;
+  }
+
   /** Socket-bootstrap report for /healthz and /diag (null when off). */
   socketBootstrapStatus() {
     if (!this._sb.on) return null;

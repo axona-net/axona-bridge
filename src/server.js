@@ -53,6 +53,7 @@ import { idToHex }         from './identity.js';
 import { selectAnchors, orderSameRegionFirst, claimedRegion } from './anchor_select.js';
 import { selectGraduate }  from './graduation_select.js';
 import { resolveGraduatedSample, GraduatedRegistry } from './graduated_registry.js';
+import { resolveMeshSample, sampleMeshPeers, MeshSampleStats } from './mesh_sample.js';
 import { installKernelLog, kernelLogOn, latTraceOn, safeContext } from './kernel_log.js';
 import { KERNEL_VERSION, makeNonce } from '@axona/protocol';
 // The discharge threshold a role's lastReplicaAgeMs is read against. Shipped on
@@ -503,6 +504,27 @@ const graduatedRecently = new Map();   // nodeId hex → ts of last graduation (
 const GRADUATED_SAMPLE = resolveGraduatedSample(process.env);
 const graduatedRegistry = GRADUATED_SAMPLE.on ? new GraduatedRegistry({ lRegMs: GRADUATED_SAMPLE.lRegMs, mReg: GRADUATED_SAMPLE.mReg }) : null;
 function noteGraduated(nh, now) { if (graduatedRegistry && nh) graduatedRegistry.note(nh, now); }
+// 2.196.0 (mesh_sample.js): every peer-list also offers up to R ids from the
+// bridge's OPEN MESH CHANNELS in `graduated`, after the registry sample. Off
+// (default): no frame changes. Resolved here so a bad R refuses at start.
+const MESH_SAMPLE = resolveMeshSample(process.env);
+const meshSampleStats = MESH_SAMPLE.on ? new MeshSampleStats() : null;
+/**
+ * The `graduated` field for one peer-list: the registry sample first (P1.a),
+ * then mesh ids up to MESH_SAMPLE.r more, never the newcomer, never a
+ * duplicate. Returns { ids, fromRegistry } so the P1.b gate keeps reading
+ * only the registry's part.
+ */
+function introductionSample(connId) {
+  const exclude = connNodeHex(connId);
+  const fromRegistry = graduatedRegistry ? graduatedRegistry.sample(GRADUATED_SAMPLE.rSample, { exclude }) : [];
+  if (!MESH_SAMPLE.on) return { ids: fromRegistry, fromRegistry: fromRegistry.length };
+  let pool = [];
+  try { pool = bridgeNode.meshPeerIds?.() ?? []; } catch { pool = []; }
+  const fromMesh = sampleMeshPeers(pool, MESH_SAMPLE.r, { exclude, taken: fromRegistry });
+  meshSampleStats.record(fromMesh.length, pool.length);
+  return { ids: fromRegistry.concat(fromMesh), fromRegistry: fromRegistry.length };
+}
 // P1.b (same packet): the GRADUATION GATE. A newcomer is graduated on
 // vitality or uptime only if its introduction REACHED outside its cohort: an
 // anchor admitted more than T_cohort before it, or a `graduated` id on its
@@ -1015,6 +1037,10 @@ const httpServer = http.createServer((req, res) => {
         graduatedSample: graduatedRegistry
           ? { on: true, rSample: GRADUATED_SAMPLE.rSample, ...graduatedRegistry.status() }
           : { on: false },
+        // 2.196.0: sizes and counters of the mesh sample, never an id. Operator-only.
+        meshSample: meshSampleStats
+          ? { on: true, r: MESH_SAMPLE.r, ...meshSampleStats.status() }
+          : { on: false },
         graduationGate: { on: GRADUATION_GATE_ON, cohortMs: COHORT_MS, held: gateHeldTotal, cohortOnlyGraduated },
         axona: {
           nodeId:         idToHex(bridgeNode.nodeId),
@@ -1419,8 +1445,9 @@ wss.on('connection', (ws, req) => {
     // P1.a: the sample of the graduated rides in ITS OWN field; `peers` stays
     // connection handles. The newcomer's own id is excluded when the bridge
     // already knows it (a list sent before the hello binds cannot exclude).
-    const graduatedSample = graduatedRegistry ? graduatedRegistry.sample(GRADUATED_SAMPLE.rSample, { exclude: connNodeHex(id) }) : [];
-    recordIntroduction(conn, admittedPeers, graduatedSample.length > 0);
+    // 2.196.0: the mesh sample rides in the same field, after the registry's.
+    const { ids: graduatedSample, fromRegistry } = introductionSample(id);
+    recordIntroduction(conn, admittedPeers, fromRegistry > 0);
     sendTo(id, graduatedSample.length
       ? { type: 'peer-list', peers: admittedPeers, graduated: graduatedSample, serverT: Date.now() }
       : { type: 'peer-list', peers: admittedPeers, serverT: Date.now() });
@@ -1583,8 +1610,8 @@ wss.on('connection', (ws, req) => {
         // (the client's mesh skips an id it already holds).
         const selfRid = bridgeNode.reservedIdFor?.(conn) ?? null;
         if (selfRid) admittedPeers.unshift(selfRid);
-        const graduatedSample = graduatedRegistry ? graduatedRegistry.sample(GRADUATED_SAMPLE.rSample, { exclude: connNodeHex(id) }) : [];
-        recordIntroduction(conn, admittedPeers, graduatedSample.length > 0);
+        const { ids: graduatedSample, fromRegistry } = introductionSample(id);
+        recordIntroduction(conn, admittedPeers, fromRegistry > 0);
         sendTo(id, graduatedSample.length
           ? { type: 'peer-list', peers: admittedPeers, graduated: graduatedSample, serverT: Date.now() }
           : { type: 'peer-list', peers: admittedPeers, serverT: Date.now() });
