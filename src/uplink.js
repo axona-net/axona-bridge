@@ -86,12 +86,49 @@ export function poolsFromEnv(env = process.env, { meshCap = undefined, wsCap = u
   return out;
 }
 
+/**
+ * DOOR HEADROOM (2.196.0, David 2026-12-02 "Draft the code fix for review").
+ *
+ * Socket-is-bootstrap admits a newcomer's channel to this bridge FIRST and
+ * makes room at BIND (rule 5, retireForNewcomer, at most makeRoomPerMin). An
+ * inbound offer is charged to pool I at OPEN (mesh.js offer handler, ledger
+ * reserve cls 'I'). On a bridge every channel is inbound (relays and
+ * newcomers dial it) and nothing promotes I→M (the bridge does not run the
+ * fill), so with I equal to the mesh cap the pool fills with long-lived relay
+ * channels and the ledger refuses the next newcomer at OPEN with "pool-I",
+ * before make-room can run. Seen on east 2026-12-02: I charged 50 of 50 from
+ * 18:37Z, 22 offers refused, makeRoomRetires 0, every newcomer left on its
+ * socket and fresh readers reading 0.
+ *
+ * So with socket-bootstrap on, I is raised to at least meshCap +
+ * provisionalMax (the cap plus the open-but-unbound door channels the bridge
+ * already bounds), and H to at least M + I (the kernel refuses M + I > H).
+ * The degree cap and make-room still hold the BOUND channels at the cap; the
+ * headroom only lets a newcomer's channel open so that bind can make room.
+ * Pure; returns the pools to use and what changed (null when nothing did).
+ *
+ * @param {object|null} pools   parsed BRIDGE_MESH_POOLS, or null (not armed)
+ * @param {{ meshCap?: number, provisionalMax?: number|null }} o
+ * @returns {{ pools: object|null, raised: null | { I: [number, number], H: [number, number] } }}
+ */
+export function withDoorHeadroom(pools, { meshCap = 0, provisionalMax = null } = {}) {
+  if (!pools || !Number.isInteger(provisionalMax) || provisionalMax <= 0) return { pools, raised: null };
+  const cap = Number.isFinite(meshCap) && meshCap > 0 ? meshCap : 0;
+  if (cap === 0) return { pools, raised: null };
+  const needI = cap + provisionalMax;
+  if (pools.I >= needI) return { pools, raised: null };
+  const I = needI;
+  const Hnow = Number.isInteger(pools.H) ? pools.H : pools.M + pools.I;
+  const H = Math.max(Hnow, pools.M + I);
+  return { pools: { ...pools, I, H }, raised: { I: [pools.I, I], H: [Hnow, H] } };
+}
+
 /** ENFORCEMENT (bridge 2.163.0): BRIDGE_LEDGER_ENFORCE=1 → meshLedger { enforce: true }; else null (kernel default, false). */
 export function ledgerFromEnv(env = process.env) {
   return env.BRIDGE_LEDGER_ENFORCE === '1' ? { enforce: true } : null;
 }
 
-export async function buildUplink({ identity, env = process.env, book = null, selfUrl = null, log = () => {}, meshCap = undefined, meshOnly = false, noUpstream = false }) {
+export async function buildUplink({ identity, env = process.env, book = null, selfUrl = null, log = () => {}, meshCap = undefined, meshOnly = false, noUpstream = false, doorProvisionalMax = null }) {
   // 2.187.0: noUpstream builds the mesh with no upstream and NEVER consults the
   // planner. It is refused without meshOnly: "no upstream and no mesh" is not an
   // uplink, and a caller that meant the planner must not get here by a typo.
@@ -131,7 +168,8 @@ export async function buildUplink({ identity, env = process.env, book = null, se
   // M must equal the one mesh cap this bridge already runs (the kernel refuses
   // two caps at construction), and the door's sockets are declared OUTSIDE H
   // as doorSockets = BRIDGE_MAX_PEERS unless the profile names its own.
-  const meshPools = poolsFromEnv(env, { meshCap, wsCap });
+  const { pools: meshPools, raised } = withDoorHeadroom(poolsFromEnv(env, { meshCap, wsCap }), { meshCap, provisionalMax: doorProvisionalMax });
+  if (raised) log('pools-door-headroom', { I: raised.I, H: raised.H, meshCap, provisionalMax: doorProvisionalMax });
   const meshLedger = ledgerFromEnv(env);
   const enforce = meshLedger?.enforce === true;
   if (!upstream) {

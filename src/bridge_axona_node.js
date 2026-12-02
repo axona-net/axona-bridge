@@ -313,6 +313,7 @@ export class BridgeAxonaNode {
         meshCap: this._arming.meshCap,   // bridge fill v0.8: the one resolved cap (legacy when not armed)
         meshOnly: this._sb.on,           // socket-is-bootstrap v0.5: a seed bridge gets a mesh with no upstream
         noUpstream,                      // 2.187.0: mesh-only boot never plans an upstream (the planner's defaults are production)
+        doorProvisionalMax: this._sb.on ? this._sb.provisionalMax : null,   // 2.196.0: pool I gets room for open-but-unbound door channels
         log: (event, ctx) => this._log(`uplink:${event}`, ctx),
       });
     } catch (err) {
