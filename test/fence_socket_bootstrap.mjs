@@ -361,6 +361,33 @@ async function newcomer(node, door, mesh, connId, attempt = 'A') {
     await node.stop();
   }
 
+  // ── I. the identity cooldown on the SWITCH path (v0.6 item 4; Aster 5ef7590c) ──
+  {
+    const door = makeDoor();
+    const { node, mesh, webrtc } = await makeNode({ ...ON_ENV, BRIDGE_MESH_MAX_PEERS: '8', BRIDGE_SOCKET_BOOTSTRAP_COOLDOWN_MS: '300' }, door, 8);
+    const P = idOf(node, 60);
+    door.open.add('cs');
+    node._transport.bindPeer(P, 'cs'); await tick();                    // socket hello first: the identity rides the socket
+    check('I0 setup: the identity is bound to its socket, no door channel yet', node._transport.nodeIdFor('cs') === P && !node.doorChannelBound('cs'));
+    node._sbRetired.markIdentity(idToHex(P));                            // the kernel's retirement step named it (onRetire)
+    const consumed = node.deliverDoorSignal('cs', { kind: 'sdp-offer', sdp: 'v=0 offer', attempt: 'S1' }); await tick(); await tick();
+    const key = doorKey(node._doorEpoch, 'cs');
+    const rej = door.framesOf('cs').map((f) => f.payload).find((x) => x?.kind === 'sdp-reject');
+    check('I1 a retired identity\'s door offer on its own socket is refused BEFORE any channel exists', consumed === true && !mesh._peers.has(key) && node._sbStats.offersRefusedIdentityCooldown === 1);
+    check('I2 the refusal is a reject for that attempt, reason cooldown, retryAfterMs within [1000, 30000]', rej?.attempt === 'S1' && rej.reason === 'cooldown' && rej.retryAfterMs >= 1000 && rej.retryAfterMs <= 30000, JSON.stringify(rej));
+    check('I3 during the hold the socket route is untouched: still bound, not retired, no switch recorded', node._transport.connIdFor(P) === 'cs' && node.socketRetired('cs') === false && !node.doorChannelBound('cs') && node._sbStats.doorBoundOnSwitch === 0);
+    door.open.add('cn');
+    node.deliverDoorSignal('cn', { kind: 'sdp-offer', sdp: 'v=0 offer', attempt: 'N1' }); await tick(); await tick();
+    check('I4 a connection with no identity bound (channel-first) is not judged here: its offer is taken', mesh._peers.has(doorKey(node._doorEpoch, 'cn')));
+    await sleep(330);
+    node.deliverDoorSignal('cs', { kind: 'sdp-offer', sdp: 'v=0 offer', attempt: 'S2' }); await tick(); await tick();
+    const st = mesh._peers.get(key);
+    check('I5 after the cooldown the same identity\'s offer is taken', !!st && node._sbStats.offersRefusedIdentityCooldown === 1);
+    if (st) { openDc(st); webrtc.bindPeer(P, key); await tick(); await tick(); }
+    check('I6 and the switch then succeeds: the door channel is the route', node.doorChannelBound('cs') === true && node._sbStats.doorBoundOnSwitch === 1, JSON.stringify({ b: node.doorChannelBound('cs'), n: node._sbStats.doorBoundOnSwitch }));
+    await node.stop();
+  }
+
   // ── G. statics ───────────────────────────────────────────────────────
   {
     const srv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');

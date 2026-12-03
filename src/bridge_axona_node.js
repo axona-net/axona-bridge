@@ -576,6 +576,27 @@ export class BridgeAxonaNode {
       this._log('door-offer-refused-cooldown', { connId });
       return true;
     }
+    // THE SWITCH PATH (v0.6 item 4; Aster 5ef7590c). A socket-first client's
+    // identity is already bound to this connection, and its door channel's
+    // bind is a route SWITCH: the composite replaces the socket route before
+    // any observer here runs, so the bind policy's identity cooldown is never
+    // asked. Ask it HERE, before a channel exists: a retired identity's offer
+    // to the reserved id is refused with the time left, its socket route is
+    // untouched, and the offer it sends after the cooldown is taken as usual.
+    if (payload?.kind === 'sdp-offer') {
+      const sockId = this._transport?.nodeIdFor?.(connId) ?? null;
+      const idHex = typeof sockId === 'bigint' ? idToHex(sockId) : null;
+      if (idHex && this._sbRetired.hasIdentity(idHex)) {
+        const left = Math.min(30_000, Math.max(1000, this._sbRetired.identityLeftMs(idHex)));
+        this._sbStats.offersRefusedIdentityCooldown = (this._sbStats.offersRefusedIdentityCooldown ?? 0) + 1;
+        this._log('door-offer-refused-cooldown', { connId, peer: idHex, scope: 'identity', retryAfterMs: left });
+        if (payload.attempt != null) {
+          try { this._sendToConn(connId, { type: 'signal', from: this._reservedId, payload: { kind: 'sdp-reject', v: 1, attempt: payload.attempt, reason: 'cooldown', retryAfterMs: left } }); }
+          catch (err) { this._log('door-reject-send-failed', { connId, err: err?.message }); }
+        }
+        return true;
+      }
+    }
     this._sbStats.signalsIn++;
     try { const r = t.mesh.onSignal(doorKey(this._doorEpoch, connId), payload); r?.catch?.((err) => this._log('door-signal-threw', { connId, err: err?.message })); }
     catch (err) { this._log('door-signal-threw', { connId, err: err?.message }); }

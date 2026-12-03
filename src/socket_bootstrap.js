@@ -189,6 +189,8 @@ export class RecentlyRetired {
   markIdentity(idHex, now = Date.now()) { if (idHex) this._ids.set(idHex, now); this._bound(now); }
   markConn(connId, now = Date.now())    { if (connId) this._conns.set(connId, now); this._bound(now); }
   hasIdentity(idHex, now = Date.now())  { const r = this._live(this._ids, idHex, now); if (r) this.refusedIdentity++; return r; }
+  /** Time left on an identity's cooldown, 0 when none (reads only; counts nothing). */
+  identityLeftMs(idHex, now = Date.now()) { const at = this._ids.get(idHex); return at == null ? 0 : Math.max(0, this.cooldownMs - (now - at)); }
   hasConn(connId, now = Date.now())     { const r = this._live(this._conns, connId, now); if (r) this.refusedConn++; return r; }
   _bound(now) {
     if (this._ids.size > 1000)   for (const [k, t] of this._ids)   if (now - t >= this.cooldownMs) this._ids.delete(k);
