@@ -53,6 +53,8 @@ import { WebSocketTransport } from './ws_transport.js';
 import { loadOrDeriveIdentity, idToHex } from './identity.js';
 import { resolveFillArming, assertArmedModules } from './fill_arming.js';
 import { DirectoryFeed } from './directory_feed.js';
+import { resolveDoorReserve, reserveArming, doorRetryAfter } from './door_reserve.js';
+import { resolveMeshSample } from './mesh_sample.js';
 import {
   resolveSocketBootstrap, mintDoorEpoch, reservedId, doorKey, parseDoorKey, isOwnDoorKey,
   gteVersion as sbGteVersion, SlidingBudget, RecentlyRetired, assertKernelSurfaces,
@@ -306,6 +308,24 @@ export class BridgeAxonaNode {
   async startUplink({ env = process.env, book = null, selfUrl = null, noUpstream = false } = {}) {
     if (this._uplink) return this._uplink.upstream;          // idempotent
     let built = null;
+    // 2.197.0 DOOR RESERVE (Connection-Headroom v0.6), default ON. It acts
+    // only when every prerequisite holds; otherwise the reason is logged and
+    // reported, and the bridge runs as before.
+    try {
+      const reserve = resolveDoorReserve(env);
+      const arming = reserveArming({
+        reserve,
+        socketBootstrap: this._sb.on,
+        meshSample: resolveMeshSample(env).on,
+        pools: String(env.BRIDGE_MESH_POOLS ?? '').trim() !== '',
+        ledgerEnforced: env.BRIDGE_LEDGER_ENFORCE === '1',
+      });
+      this._doorReserve = { ...reserve, ...arming };
+      this._log(arming.active ? 'door-reserve-armed' : 'door-reserve-inactive', { fraction: reserve.fraction, source: reserve.source, why: arming.why });
+    } catch (err) {
+      this._log('door-reserve-refused', { err: err?.message });
+      throw err;   // a malformed BRIDGE_DOOR_RESERVE is refused at start
+    }
     try {
       const { buildUplink } = await import('./uplink.js');   // lazy: loads node-datachannel only now
       built = await buildUplink({
@@ -313,6 +333,7 @@ export class BridgeAxonaNode {
         meshCap: this._arming.meshCap,   // bridge fill v0.8: the one resolved cap (legacy when not armed)
         meshOnly: this._sb.on,           // socket-is-bootstrap v0.5: a seed bridge gets a mesh with no upstream
         noUpstream,                      // 2.187.0: mesh-only boot never plans an upstream (the planner's defaults are production)
+        doorReserve: this._doorReserve?.active ? this._doorReserve.fraction : null,   // 2.197.0
         log: (event, ctx) => this._log(`uplink:${event}`, ctx),
       });
     } catch (err) {
@@ -385,6 +406,16 @@ export class BridgeAxonaNode {
       maxProvisional: this._sb.provisionalMax,
       bindDeadlineMs: this._sb.bindDeadlineMs,
     });
+    // 2.197.0 DOOR RESERVE: the kernel's offer policy decides `reserve:
+    // 'door'` from the LOCAL key only (CH3-1), and the reject hint by reason.
+    if (this._doorReserve?.active) {
+      if (typeof mesh.setReservePolicy !== 'function') throw new Error('door reserve refused: the installed kernel lacks mesh.setReservePolicy (needs @axona/protocol ≥ 4.161.0); set BRIDGE_DOOR_RESERVE=0 or upgrade the pin');
+      mesh.setReservePolicy({
+        isDoorKey: (k) => isOwnDoorKey(k, epoch),
+        retryAfterMs: (why, door) => doorRetryAfter(why, door),
+        minPaths: 3,
+      });
+    }
     t.setDoorSignalSink?.((to, payload) => {
       const p = parseDoorKey(to);
       if (!p || p.epoch !== epoch) return false;              // not ours: fall through
@@ -467,6 +498,18 @@ export class BridgeAxonaNode {
     try { pre = this._peer.gatePreflight(nodeId); } catch (err) { return refuse('gate', { err: err?.message }); }
     if (!pre.admit) return refuse('gate', { why: pre.why });
     const mesh = t.mesh;
+    // 2.197.0: with the door reserve acting, a door bind makes no room
+    // itself and spends no per-minute budget; it STARTS the kernel's one
+    // restore pass, which retires at most one channel per 3 s through the
+    // common step (v0.6 items 3, 3a, 4; Orion CH3-2).
+    if (this._doorReserve?.active) {
+      mesh.clearBindDeadline?.(token);
+      this._doorChannelBound.add(p.connId);
+      this._sbStats.doorBindsAdmit = (this._sbStats.doorBindsAdmit ?? 0) + 1;
+      this._log('door-channel-bound', { connId: p.connId, peer: idHex, how: pre.how, reserve: true });
+      try { mesh.kickRestore?.(); } catch { /* bookkeeping only */ }
+      return true;
+    }
     const cap = this._arming.meshCap ?? this._node?._maxSynaptome ?? 0;
     const openCounted = mesh.openNonProvisionalCount?.() ?? 0;   // the newcomer is bound now, so it counts
     if (cap > 0 && openCounted > cap) {
@@ -503,6 +546,8 @@ export class BridgeAxonaNode {
     try { this._meshTransport()?.mesh?.clearBindDeadline?.(token); } catch { /* no such key */ }
     this._doorChannelBound.add(p.connId);
     this._sbStats.doorBoundOnSwitch++;
+    // 2.197.0: a switch bind starts the restore pass too (DH-1 as v0.6 item 4).
+    if (this._doorReserve?.active) { try { this._meshTransport()?.mesh?.kickRestore?.(); } catch { /* bookkeeping only */ } }
     this._log('door-channel-bound', { connId: p.connId, peer: idToHex(nodeId), how: 'route-switch' });
   }
 
@@ -549,6 +594,27 @@ export class BridgeAxonaNode {
     try { for (const p of t.boundPeers()) if (typeof p === 'bigint') out.push(idToHex(p)); }
     catch { return []; }
     return out;
+  }
+
+  /** 2.197.0: door-reserve report for /healthz (operator-gated by the caller). */
+  doorReserveStatus() {
+    const d = this._doorReserve;
+    if (!d) {
+      // No mesh was started (no uplink): report the setting and say so.
+      let r = null; try { r = resolveDoorReserve(process.env); } catch { r = null; }
+      return { on: !!r?.on, active: false, why: 'no-mesh', fraction: r?.fraction ?? null, source: r?.source ?? null };
+    }
+    const out = { on: d.on, active: d.active, why: d.why, fraction: d.fraction, source: d.source };
+    if (!d.active) return out;
+    const mesh = this._meshTransport()?.mesh;
+    let rs = null, ls = null;
+    try { rs = mesh?.reserveStats?.() ?? null; } catch { rs = null; }
+    try { ls = mesh?.ledgerStats?.() ?? null; } catch { ls = null; }
+    return {
+      ...out, ...(rs ?? {}),
+      refused: ls ? { targetI: ls.refusedTargetI ?? 0, poolI: ls.refusedI ?? 0, inbound: ls.refusedInbound ?? 0, phys: ls.refusedPhys ?? 0 } : null,
+      doorBinds: { admit: this._sbStats.doorBindsAdmit ?? 0, switch: this._sbStats.doorBoundOnSwitch ?? 0 },
+    };
   }
 
   /** Socket-bootstrap report for /healthz and /diag (null when off). */

@@ -76,8 +76,9 @@ function rawPeerList(port) {
 
   // ── A. resolver ────────────────────────────────────────────────────────
   {
-    check('A1 absent → off', resolveMeshSample({}).on === false);
-    check('A2 off ignores a junk R', resolveMeshSample({ BRIDGE_MESH_SAMPLE_R: 'x' }).on === false);
+    // 2.197.0: DEFAULT ON (David 2026-12-03 process change; the door reserve needs it, Orion BN-2).
+    check('A1 absent → ON at R 8 (2.197.0 default)', resolveMeshSample({}).on === true && resolveMeshSample({}).r === 8);
+    check('A2 off ("0") ignores a junk R', resolveMeshSample({ BRIDGE_MESH_SAMPLE: '0', BRIDGE_MESH_SAMPLE_R: 'x' }).on === false);
     const d = resolveMeshSample({ BRIDGE_MESH_SAMPLE: 'on' });
     check('A3 on → R defaults to 8', d.on && d.r === 8 && d.r === MESH_SAMPLE_DEFAULTS.r);
     check('A4 "1"/"YES" on, "0"/"off" off; R 16 accepted', resolveMeshSample({ BRIDGE_MESH_SAMPLE: '1' }).on && resolveMeshSample({ BRIDGE_MESH_SAMPLE: 'YES' }).on && !resolveMeshSample({ BRIDGE_MESH_SAMPLE: '0' }).on && !resolveMeshSample({ BRIDGE_MESH_SAMPLE: 'off' }).on && resolveMeshSample({ BRIDGE_MESH_SAMPLE: '1', BRIDGE_MESH_SAMPLE_R: '16' }).r === 16);
@@ -156,12 +157,12 @@ function rawPeerList(port) {
     } finally { await reap(); }
   }
 
-  // ── E. off ─────────────────────────────────────────────────────────────
+  // ── E. off (2.197.0: default ON, so OFF is the explicit BRIDGE_MESH_SAMPLE=0) ──
   {
     const port = 44410 + Math.floor(Math.random() * 200);
-    const b = startBridge(port, {});
+    const b = startBridge(port, { BRIDGE_MESH_SAMPLE: '0' });
     try {
-      check('E0 bridge child listens with the flag absent', await waitReady(b));
+      check('E0 bridge child listens with the sample turned off', await waitReady(b));
       const pl = await rawPeerList(port);
       check('E1 no `graduated` field', !('graduated' in pl), JSON.stringify(pl));
       const h = await healthz(port);

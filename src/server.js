@@ -1044,6 +1044,8 @@ const httpServer = http.createServer((req, res) => {
         meshSample: meshSampleStats
           ? { on: true, r: MESH_SAMPLE.r, ...meshSampleStats.status() }
           : { on: false },
+        // 2.197.0: the door reserve (Connection-Headroom v0.6). Sizes and counters only.
+        doorReserve: (() => { try { return bridgeNode.doorReserveStatus?.() ?? null; } catch { return null; } })(),
         graduationGate: { on: GRADUATION_GATE_ON, cohortMs: COHORT_MS, held: gateHeldTotal, cohortOnlyGraduated },
         axona: {
           nodeId:         idToHex(bridgeNode.nodeId),

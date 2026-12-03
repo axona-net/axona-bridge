@@ -18,6 +18,7 @@
 // (or could be added by rebuilding the uplink — kept simple for now).
 // =====================================================================
 
+import { doorReserveTarget } from '@axona/protocol/transport/web/pool_profile.js';
 import { webTransport } from '@axona/protocol/transport/web/index.js';
 import { sign as edSign } from '@axona/protocol';
 import { WebSocketImpl } from './polyfill.js';
@@ -91,7 +92,7 @@ export function ledgerFromEnv(env = process.env) {
   return env.BRIDGE_LEDGER_ENFORCE === '1' ? { enforce: true } : null;
 }
 
-export async function buildUplink({ identity, env = process.env, book = null, selfUrl = null, log = () => {}, meshCap = undefined, meshOnly = false, noUpstream = false }) {
+export async function buildUplink({ identity, env = process.env, book = null, selfUrl = null, log = () => {}, meshCap = undefined, meshOnly = false, noUpstream = false, doorReserve = null }) {
   // 2.187.0: noUpstream builds the mesh with no upstream and NEVER consults the
   // planner. It is refused without meshOnly: "no upstream and no mesh" is not an
   // uplink, and a caller that meant the planner must not get here by a typo.
@@ -131,7 +132,14 @@ export async function buildUplink({ identity, env = process.env, book = null, se
   // M must equal the one mesh cap this bridge already runs (the kernel refuses
   // two caps at construction), and the door's sockets are declared OUTSIDE H
   // as doorSockets = BRIDGE_MAX_PEERS unless the profile names its own.
-  const meshPools = poolsFromEnv(env, { meshCap, wsCap });
+  let meshPools = poolsFromEnv(env, { meshCap, wsCap });
+  // 2.197.0 DOOR RESERVE (Connection-Headroom v0.6): the caller passes the
+  // fraction only when every prerequisite holds (door_reserve.js
+  // reserveArming); the class-I target goes on the profile the kernel builds.
+  if (meshPools && Number.isFinite(doorReserve) && doorReserve > 0) {
+    meshPools = { ...meshPools, iTarget: doorReserveTarget(meshPools.I, doorReserve) };
+    log('door-reserve-target', { I: meshPools.I, fraction: doorReserve, iTarget: meshPools.iTarget });
+  }
   const meshLedger = ledgerFromEnv(env);
   const enforce = meshLedger?.enforce === true;
   if (!upstream) {

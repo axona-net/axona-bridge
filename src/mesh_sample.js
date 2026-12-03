@@ -45,7 +45,7 @@ export const MESH_SAMPLE_ENVS = Object.freeze({
 export const MESH_SAMPLE_MAX = 16;
 export const MESH_SAMPLE_DEFAULTS = Object.freeze({ r: 8 });
 
-const ON_VALUES = new Set(['1', 'on', 'true', 'yes']);
+const OFF_VALUES = new Set(['0', 'off', 'false', 'no']);
 const HEX66 = /^[0-9a-f]{66}$/;
 const BRIDGE_REGION_PREFIX = 'ff';
 
@@ -56,9 +56,11 @@ const BRIDGE_REGION_PREFIX = 'ff';
  * an R the kernel would truncate refuses at start, not at the first list).
  */
 export function resolveMeshSample(env = process.env) {
+  // DEFAULT ON (2.197.0, David 2026-12-03 process change; the door reserve
+  // needs it, Orion BN-2). 0/off/false/no turns it off.
   const raw = env[MESH_SAMPLE_ENVS.on];
-  const on = typeof raw === 'string' && ON_VALUES.has(raw.trim().toLowerCase());
-  if (!on) return { on: false };
+  const off = typeof raw === 'string' && OFF_VALUES.has(raw.trim().toLowerCase());
+  if (off) return { on: false };
   const rRaw = env[MESH_SAMPLE_ENVS.r];
   let r = MESH_SAMPLE_DEFAULTS.r;
   if (rRaw !== undefined) {
