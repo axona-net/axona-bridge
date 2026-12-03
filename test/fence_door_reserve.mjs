@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // fence_door_reserve — 2.197.0, Connection-Headroom v0.6 (axona-docs
 // 06965ef4; Orion a20b9e5b, Aster 45f3ba3d CONCUR; David 2026-12-03 build
-// word, DEFAULT ON). The bridge half; the kernel half is kernel 4.161.0's
-// fence_door_reserve (43 checks).
+// word, DEFAULT ON). The bridge half; the kernel half is kernel 4.162.0's
+// fence_door_reserve.
 //
 //   A. resolveDoorReserve: unset → ON at 0.2; 0/off/false/no → off; a
 //      fraction in (0, 1) → on; anything else refused at start by name.
@@ -79,6 +79,7 @@ console.log('fence_door_reserve: a bridge keeps 20 percent of its incoming pool 
   check('D4 with the reserve active a door bind kicks the restore and makes no room itself (no retireForNewcomer, no budget spend)', /mesh\.kickRestore/.test(resv) && !/retireForNewcomer|_sbBudget/.test(resv) && bp.indexOf("if (!pre.admit) return refuse('gate'") < bp.indexOf('if (this._doorReserve?.active) {'));
   const rd = bn.slice(bn.indexOf('_onRouteToDoor(nodeId, token) {'), bn.indexOf('_onRouteToDoor(nodeId, token) {') + 900);
   check('D5 a SWITCH bind kicks the restore too (DH-1 as v0.6 item 4)', /if \(this\._doorReserve\?\.active\) \{ try \{ this\._meshTransport\(\)\?\.mesh\?\.kickRestore\?\.\(\)/.test(rd));
+  check('D7 (Orion DRB-2) the policy carries onRetire: the retired identity and its door connection enter the identity cooldown', /onRetire: \(key, nodeHex\) => \{[\s\S]{0,200}this\._sbRetired\?\.markIdentity\(nodeHex\);[\s\S]{0,200}this\._sbRetired\?\.markConn\(vp\.connId\);/.test(wire));
   check('D6 operator /healthz carries doorReserve', /doorReserve: \(\(\) => \{ try \{ return bridgeNode\.doorReserveStatus\?\.\(\) \?\? null; \}/.test(sv));
 }
 

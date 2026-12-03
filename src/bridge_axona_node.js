@@ -414,6 +414,16 @@ export class BridgeAxonaNode {
         isDoorKey: (k) => isOwnDoorKey(k, epoch),
         retryAfterMs: (why, door) => doorRetryAfter(why, door),
         minPaths: 3,
+        // Orion DRB-2 (v0.6: "the identity cooldown applies to the VICTIM"):
+        // the kernel's one retirement step names who it retired. Hold that
+        // identity, and its door connection if it had one, out of the door
+        // for the cooldown, as the old make-room path did.
+        onRetire: (key, nodeHex) => {
+          if (typeof nodeHex === 'string' && nodeHex) this._sbRetired?.markIdentity(nodeHex);
+          const vp = parseDoorKey(key);
+          if (vp && vp.epoch === epoch) this._sbRetired?.markConn(vp.connId);
+          this._sbStats.reserveRetireMarked = (this._sbStats.reserveRetireMarked ?? 0) + 1;
+        },
       });
     }
     t.setDoorSignalSink?.((to, payload) => {
