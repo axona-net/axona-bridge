@@ -388,6 +388,39 @@ async function newcomer(node, door, mesh, connId, attempt = 'A') {
     await node.stop();
   }
 
+  // ── I7–I13. the REAL wire order (Orion DRB-4): the offer arrives while the hello is still being verified ──
+  {
+    const door = makeDoor();
+    const { node, mesh, webrtc } = await makeNode({ ...ON_ENV, BRIDGE_MESH_MAX_PEERS: '8', BRIDGE_SOCKET_BOOTSTRAP_COOLDOWN_MS: '300' }, door, 8);
+    const P = idOf(node, 61);
+    const deaths = []; node._composite.onPeerDied((n, r) => deaths.push({ n, r }));
+    node._sbRetired.markIdentity(idToHex(P));
+    door.open.add('cw');
+    node.deliverDoorSignal('cw', { kind: 'sdp-offer', sdp: 'v=0 offer', attempt: 'W1' }); await tick(); await tick();
+    const key = doorKey(node._doorEpoch, 'cw');
+    const st = mesh._peers.get(key);
+    check('I7 the offer arrives BEFORE the socket has an identity: it is taken (nothing to judge yet)', node._transport.nodeIdFor('cw') === null && !!st && (node._sbStats.offersRefusedIdentityCooldown ?? 0) === 0);
+    node._transport.bindPeer(P, 'cw'); await tick();                      // the hello verifies: the identity rides the socket
+    openDc(st); webrtc.bindPeer(P, key);                                  // then the door channel opens and binds: a SWITCH
+    check('I8 the switch is REFUSED for the retired identity, at the switch decision', node._sbStats.refused.cooldownSwitch === 1 && node._composite.routeStats.switchRefused === 1 && node._composite.routeStats.switched === 0);
+    check('I9 the socket is still the route: bound, not retired, not channel-bound (rule 4 keeps the socket open)', node._transport.connIdFor(P) === 'cw' && node.socketRetired('cw') === false && !node.doorChannelBound('cw') && node._composite.routeOf(P)?.token === 'cw');
+    await tick(); await tick(); await sleep(20);
+    check('I10 only the refused channel is torn down, and no death reaches the kernel', !mesh._peers.has(key) && deaths.length === 0 && node._composite.routeOf(P)?.token === 'cw', JSON.stringify({ has: mesh._peers.has(key), deaths: deaths.length }));
+    await sleep(330);
+    node.deliverDoorSignal('cw', { kind: 'sdp-offer', sdp: 'v=0 offer', attempt: 'W2' }); await tick(); await tick();
+    const st2 = mesh._peers.get(key);
+    if (st2) { openDc(st2); webrtc.bindPeer(P, key); await tick(); await tick(); }
+    check('I11 after the cooldown the same order succeeds: the door channel is the route', !!st2 && node.doorChannelBound('cw') === true && node._composite.routeStats.switched === 1);
+    // the other supported order under the hold: channel first (no socket identity ever) is the bind policy's
+    const Q = idOf(node, 62); node._sbRetired.markIdentity(idToHex(Q));
+    const n2 = await newcomer(node, door, mesh, 'cx', 'X1');
+    webrtc.bindPeer(Q, n2.key); await tick(); await tick();
+    check('I12 channel-first under the hold is refused by the BIND policy, as before', node._sbStats.refused.cooldown >= 1 && !node._node.synaptome.has(Q) && !mesh._peers.has(n2.key));
+    const bn2 = readFileSync(new URL('../src/bridge_axona_node.js', import.meta.url), 'utf8');
+    check('I13 the switch policy is installed in _wireDoorMesh, and an armed reserve refuses a kernel without it', /this\._composite\.setSwitchPolicy\(\(nodeId, sub, token\) => this\._switchPolicy\(nodeId, sub, token\)\)/.test(bn2) && /lacks composite\.setSwitchPolicy/.test(bn2));
+    await node.stop();
+  }
+
   // ── G. statics ───────────────────────────────────────────────────────
   {
     const srv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');

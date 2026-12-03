@@ -447,9 +447,52 @@ export class BridgeAxonaNode {
     // announces every route change with the new token; a token that is one
     // of OUR door keys means that door channel is now the identity's
     // admitted route, which is what "bound" means to rule 4.
+    // THE SWITCH POLICY (Orion DRB-4, Aster 5ef7590c/046cef76). The bind policy
+    // above is asked only for a NEW route. A socket-first identity's door
+    // channel bind is a SWITCH, and the offer-time check in deliverDoorSignal
+    // cannot see an identity whose hello is still being verified when the
+    // offer arrives (server.js sends the peer-list before the hello). So the
+    // authenticated identity is judged again HERE, before the composite
+    // supersedes the socket.
+    if (typeof this._composite.setSwitchPolicy === 'function') {
+      this._composite.setSwitchPolicy((nodeId, sub, token) => this._switchPolicy(nodeId, sub, token));
+    } else if (this._doorReserve?.active) {
+      throw new Error('door reserve refused: the installed kernel lacks composite.setSwitchPolicy (needs @axona/protocol ≥ 4.162.0); set BRIDGE_DOOR_RESERVE=0 or upgrade the pin');
+    }
     this._offRouteChanged?.();
     this._offRouteChanged = this._composite.onRouteChanged?.((nodeId, token) => this._onRouteToDoor(nodeId, token)) ?? null;
     this._log('socket-bootstrap-wired', { epoch, reservedId: this._reservedId, provisionalMax: this._sb.provisionalMax, bindDeadlineMs: this._sb.bindDeadlineMs, makeRoomPerMin: this._sb.makeRoomPerMin, minKernel: this._sb.minKernel });
+  }
+
+  /**
+   * THE SWITCH POLICY (v0.6 item 4). Runs inside the composite when an
+   * identity admitted on its door SOCKET binds on a door CHANNEL, before the
+   * socket route is superseded. A retired identity inside its cooldown is
+   * refused: the socket stays its route (rule 4 does not close it, because
+   * the connection is never marked channel-bound), and only the refused
+   * channel is closed, by state, as a refused bind's is. Every other bind
+   * passes.
+   */
+  _switchPolicy(nodeId, sub, token) {
+    const t = this._meshTransport();
+    if (!t || sub !== t) return true;
+    const p = parseDoorKey(token);
+    if (!p || p.epoch !== this._doorEpoch) return true;
+    const idHex = idToHex(nodeId);
+    if (!this._sbRetired?.hasIdentity(idHex)) return true;
+    this._sbStats.refused.cooldownSwitch = (this._sbStats.refused.cooldownSwitch ?? 0) + 1;
+    this._log('door-switch-refused', { connId: p.connId, peer: idHex, why: 'cooldown', leftMs: this._sbRetired.identityLeftMs(idHex) });
+    const incAtRefusal = t.mesh?.incFor?.(token) ?? null;
+    setTimeout(() => {
+      try {
+        const incNow = t.mesh?.incFor?.(token) ?? null;
+        if (incNow !== incAtRefusal) { this._log('door-switch-refused-close-skipped', { connId: p.connId, why: 'key-replaced', incAtRefusal, incNow }); return; }
+        const cur = t.webrtc?.meshIdFor?.(nodeId) ?? null;
+        if (cur === token) { const r = t.closeConnection(nodeId); r?.catch?.(() => {}); }
+        else if (t.mesh?.hasPeer?.(token)) t.mesh.disconnect(token, 'switch-refused');
+      } catch { /* dying */ }
+    }, 0);
+    return false;
   }
 
   /**
