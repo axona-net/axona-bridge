@@ -52,7 +52,7 @@ import { BridgeBookStore } from './bridge_book_store.js';
 import { idToHex }         from './identity.js';
 import { selectAnchors, orderSameRegionFirst, claimedRegion } from './anchor_select.js';
 import { selectGraduate }  from './graduation_select.js';
-import { resolveGraduatedSample, GraduatedRegistry } from './graduated_registry.js';
+import { resolveGraduatedSample, GraduatedRegistry, noteCheckIn, CHECK_IN_GRACE_MS } from './graduated_registry.js';
 import { resolveMeshSample, sampleMeshPeers, composeIntroduction, MeshSampleStats, MESH_SAMPLE_MAX } from './mesh_sample.js';
 import { installKernelLog, kernelLogOn, latTraceOn, safeContext } from './kernel_log.js';
 import { KERNEL_VERSION, makeNonce } from '@axona/protocol';
@@ -504,6 +504,7 @@ const graduatedRecently = new Map();   // nodeId hex → ts of last graduation (
 const GRADUATED_SAMPLE = resolveGraduatedSample(process.env);
 const graduatedRegistry = GRADUATED_SAMPLE.on ? new GraduatedRegistry({ lRegMs: GRADUATED_SAMPLE.lRegMs, mReg: GRADUATED_SAMPLE.mReg }) : null;
 function noteGraduated(nh, now) { if (graduatedRegistry && nh) graduatedRegistry.note(nh, now); }
+let checkInsNoted = 0;   // 2.200.0: nodes recorded because their channel outlived their socket (a return)
 // 2.196.0 (mesh_sample.js): every peer-list also offers up to R ids from the
 // bridge's OPEN MESH CHANNELS in `graduated`, after the registry sample. Off
 // (default): no frame changes. Resolved here so a bad R refuses at start.
@@ -1038,7 +1039,7 @@ const httpServer = http.createServer((req, res) => {
         // P1.a / P1.b (axona-docs c7b0230): the registry's SIZE and counters,
         // never an id (v0.1 § Privacy); the gate's counters. Operator-only.
         graduatedSample: graduatedRegistry
-          ? { on: true, rSample: GRADUATED_SAMPLE.rSample, ...graduatedRegistry.status() }
+          ? { on: true, rSample: GRADUATED_SAMPLE.rSample, ...graduatedRegistry.status(), checkIns: checkInsNoted }
           : { on: false },
         // 2.196.0: sizes and counters of the mesh sample, never an id. Operator-only.
         meshSample: meshSampleStats
@@ -1766,9 +1767,19 @@ wss.on('connection', (ws, req) => {
       else if (typeof bound === 'string') departedNodeId = bound;
     } catch { /* unbound (pre-hello) connection — no hint to give */ }
 
+    // 2.200.0 A RETURN IS A CHECK-IN: read the node BEFORE the binding is
+    // cleared; a few seconds on, a node this bridge still holds a mesh channel
+    // to is recorded in the registry (graduated_registry.js noteCheckIn).
+    const checkInHex = graduatedRegistry ? connNodeHex(id) : null;
     // Let the embedded Axona node clean up its bindings + reject any
     // pending requests to this peer.
     bridgeNode.handleConnClosed(id);
+    if (checkInHex) {
+      const tm = setTimeout(() => {
+        try { if (noteCheckIn(graduatedRegistry, checkInHex, bridgeNode.meshPeerIds?.() ?? [], Date.now())) checkInsNoted++; } catch { /* best-effort */ }
+      }, CHECK_IN_GRACE_MS);
+      if (typeof tm.unref === 'function') tm.unref();
+    }
 
     // Tell everyone remaining that this peer is gone.  They'll tear
     // down their RTCPeerConnection for this id (and, when nodeId is

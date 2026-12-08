@@ -117,11 +117,24 @@ console.log('uplink fail-closed — BRIDGE_UPSTREAMS_ONLY\n');
 // ── 6. default mode unchanged ─────────────────────────────────────────────
 {
   const env = { BRIDGE_UPSTREAMS: B1 };
+  // 2.200.0: the built-in seeds and the book apply to a PUBLIC bridge, one that
+  // names its own public address. That is the default mode these checks fence.
+  const PUB = 'wss://public.example';
   ok('6. default mode, no book: env then built-in defaults',
-    JSON.stringify(resolveSeeds({ env, book: null, selfUrl: null })) === JSON.stringify([B1, ...PROD]));
+    JSON.stringify(resolveSeeds({ env, book: null, selfUrl: PUB })) === JSON.stringify([B1, ...PROD]));
   let seenRoots = null;
   const book = { candidates(roots) { seenRoots = roots; return ['wss://learned.example', ...roots]; } };
-  const seeds = resolveSeeds({ env, book, selfUrl: null });
+  const seeds = resolveSeeds({ env, book, selfUrl: PUB });
+  // 2.200.0 A LOCAL BRIDGE (Howard, axona-protocol issue 78): no public address
+  // of its own. It dials only what BRIDGE_UPSTREAMS names.
+  let asked = false;
+  const prodBook = { candidates(roots) { asked = true; return [...PROD, ...roots]; } };
+  ok('6b. a bridge with no public address and no settings dials NOTHING: no production seed',
+    JSON.stringify(resolveSeeds({ env: {}, book: null, selfUrl: null })) === '[]');
+  ok('6c. with a book that names production, still nothing, and the book is not asked',
+    JSON.stringify(resolveSeeds({ env: {}, book: prodBook, selfUrl: null })) === '[]' && asked === false);
+  ok('6d. it dials exactly what BRIDGE_UPSTREAMS names',
+    JSON.stringify(resolveSeeds({ env, book: prodBook, selfUrl: null })) === JSON.stringify([B1]));
   ok('   default mode, with book: book ranks env ∪ defaults', JSON.stringify(seenRoots) === JSON.stringify([B1, ...PROD]), JSON.stringify(seenRoots));
   ok('   default mode, with book: book order is kept', seeds[0] === 'wss://learned.example', JSON.stringify(seeds));
   ok('   the built-in defaults are still the two prod bridges', JSON.stringify(PROD) === JSON.stringify(['wss://bridge.axona.net', 'wss://bridge-west.axona.net']));

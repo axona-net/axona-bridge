@@ -43,9 +43,22 @@ const DEFAULT_LNG = -77.0;
 
 // BRIDGE_REGION (2.129.0, kernel ≥ 4.88.0): an explicit region for the bridge's node id. The only
 // value with a meaning today is `bridge` — the kernel's SYSTEM region 0xFF, which holds exactly one
-// topic (the directory) and which no coordinate ever produces. Unset = the geo derivation from
-// BRIDGE_LAT/LNG exactly as before. Lat/lng stay the bridge's location for its directory entry.
-const BRIDGE_REGION = (process.env.BRIDGE_REGION ?? '').trim() || null;
+// topic (the directory) and which no coordinate ever produces. Lat/lng stay the bridge's location
+// for its directory entry.
+//
+// 2.200.0 THE DEFAULT IS `bridge` (Howard, axona-protocol issue 78, 2026-12-08). Unset used to mean
+// the geo derivation, so a bridge started without the variable sat in a client region (0x89 at the
+// default coordinates). It was then the closest node for some of that region's topics and it refuses
+// every role, so those topics had no root: a third of the alerts in his run. Every Axona bridge has
+// set `bridge` since 2026-09; nothing ran on the old default by intent. BRIDGE_REGION=geo asks for
+// the old geo derivation by name.
+export function resolveBridgeRegion(env = process.env) {
+  const v = String(env.BRIDGE_REGION ?? '').trim();
+  if (v === '') return 'bridge';
+  if (v.toLowerCase() === 'geo') return null;
+  return v;
+}
+const BRIDGE_REGION = resolveBridgeRegion();
 export const REGION_BYTE_BY_NAME = Object.freeze({ bridge: 'ff' });
 
 function regionFromEnv() {

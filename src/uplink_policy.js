@@ -58,6 +58,14 @@ const dedupeMinusSelf = (urls, selfUrl) => {
 export function resolveSeeds({ env = process.env, book = null, selfUrl = null } = {}) {
   const fromEnv = envUpstreams(env);
   if (upstreamsOnly(env)) return dedupeMinusSelf(fromEnv, selfUrl);
+  // 2.200.0 A BRIDGE WITH NO PUBLIC ADDRESS IS LOCAL (Howard, axona-protocol
+  // issue 78, 2026-12-08). The built-in seeds are the PRODUCTION bridges. A
+  // bridge started on a laptop with no settings dialled them and joined
+  // production; his local runs were not local. A bridge that names no public
+  // address of its own (BRIDGE_PUBLIC_URL) now dials only what BRIDGE_UPSTREAMS
+  // names: no built-in seed and no persisted book, which can carry production
+  // addresses too. A public bridge is unchanged.
+  if (!selfUrl) return dedupeMinusSelf(fromEnv, selfUrl);
   const roots = [...fromEnv, ...DEFAULT_UPSTREAMS];
   const ranked = book ? book.candidates(roots) : roots;
   return dedupeMinusSelf(ranked, selfUrl);

@@ -141,3 +141,27 @@ export class GraduatedRegistry {
     return { size: this._map.size, lRegMs: this.lRegMs, mReg: this.mReg, rejected: this.rejected, evicted: this.evicted, expired: this.expired };
   }
 }
+
+
+// ── 2.200.0 A RETURN IS A CHECK-IN (David 2026-12-08: "A node should check in
+// with a bridge on a regular basis no matter how many connections they have").
+//
+// The registry recorded a node only when the BRIDGE closed its first socket at
+// graduation. A relay that comes back on a return session closes that socket
+// itself, inside a second, so the bridge never recorded it. After a restart
+// the registry was rebuilt from whoever happened to join: on 2026-12-08, three
+// hours after a restart and with 48 relays returning three times an hour, the
+// two production registries held 12 and 20 names and none was a relay.
+//
+// A node whose socket has closed and whose channel to this bridge is STILL
+// open a few seconds later is a meshed node that checked in. It is recorded.
+// A node that simply left has no channel by then and is not.
+export const CHECK_IN_GRACE_MS = 5000;
+
+/** Record `nodeHex` if the bridge still holds a mesh channel to it. Pure but for the registry write. */
+export function noteCheckIn(registry, nodeHex, meshPeerIds, now = Date.now()) {
+  if (!registry || typeof nodeHex !== 'string' || !Array.isArray(meshPeerIds)) return false;
+  const hex = nodeHex.toLowerCase();
+  if (!meshPeerIds.some((p) => typeof p === 'string' && p.toLowerCase() === hex)) return false;
+  return registry.note(hex, now) === true;
+}

@@ -31,7 +31,16 @@ const KERNEL_HONOURS_OVERRIDE = atLeast(KERNEL_VERSION, '4.88.0');
 console.log(`installed kernel ${KERNEL_VERSION} (honours the region override: ${KERNEL_HONOURS_OVERRIDE})`);
 
 console.log('\n[1] assertRegionApplied — the guard\'s own contract (stub ids)');
-assertRegionApplied('89' + 'a'.repeat(64), null); ok('unset BRIDGE_REGION: any byte accepted');
+assertRegionApplied('89' + 'a'.repeat(64), null); ok('BRIDGE_REGION=geo (no region requested): any byte accepted');
+{ // 2.200.0 the default is the bridge region (Howard, axona-protocol issue 78)
+  const { resolveBridgeRegion } = await import('../src/identity.js');
+  assert.equal(resolveBridgeRegion({}), 'bridge'); assert.equal(resolveBridgeRegion({ BRIDGE_REGION: '' }), 'bridge'); assert.equal(resolveBridgeRegion({ BRIDGE_REGION: '  ' }), 'bridge');
+  ok('unset or empty BRIDGE_REGION resolves to bridge (0xFF), not to a client region');
+  assert.equal(resolveBridgeRegion({ BRIDGE_REGION: 'bridge' }), 'bridge'); assert.equal(resolveBridgeRegion({ BRIDGE_REGION: 'geo' }), null); assert.equal(resolveBridgeRegion({ BRIDGE_REGION: 'GEO' }), null);
+  ok('BRIDGE_REGION=geo asks for the geo derivation by name');
+  assert.equal(resolveBridgeRegion({ BRIDGE_REGION: 'mars' }), 'mars'); assert.throws(() => assertRegionApplied('ff' + 'a'.repeat(64), resolveBridgeRegion({ BRIDGE_REGION: 'mars' })), /not a region this bridge knows/);
+  ok('an unknown name still fails closed at start');
+}
 assertRegionApplied('ff' + 'a'.repeat(64), 'bridge'); ok("BRIDGE_REGION=bridge with an 0xff id: accepted");
 assert.throws(() => assertRegionApplied('89' + 'a'.repeat(64), 'bridge'), /does not honour the region override|needs @axona\/protocol >= 4\.88\.0/); ok('BRIDGE_REGION=bridge with a geo id: refuses to start (kernel < 4.88.0)');
 assert.throws(() => assertRegionApplied('ff' + 'a'.repeat(64), 'mars'), /not a region this bridge knows/); ok('unknown BRIDGE_REGION value: refused');
@@ -107,8 +116,14 @@ function startChild(extraEnv) {
   const r = startChild({});
   ok(`unset BRIDGE_REGION: the child starts (exit ${r.status})`, r.status === 0 && !r.timedOut);
   let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* not json */ }
-  ok('…mints a geo id (0x89 for 38,-77) with region.requested null', out?.idHex?.startsWith('89') && out?.requested === null && out?.lat === 38);
+  // 2.200.0 (Howard, axona-protocol issue 78): unset is the BRIDGE region. Before, this child minted 0x89.
+  ok(`…mints a bridge-region id (0xff, got 0x${String(out?.idHex).slice(0, 2)}) with region.requested 'bridge'`, out?.idHex?.startsWith('ff') && out?.requested === 'bridge' && out?.lat === 38);
   ok('…and writes nothing (no persisted identity in cwd/HOME)', r.written.length === 0);
+}
+{
+  const r = startChild({ BRIDGE_REGION: 'geo' });
+  let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* not json */ }
+  ok(`BRIDGE_REGION=geo: the child starts and mints the geo id (0x89 for 38,-77) with region.requested null`, r.status === 0 && out?.idHex?.startsWith('89') && out?.requested === null);
 }
 {
   const r = startChild({ BRIDGE_REGION: 'bridge' });
