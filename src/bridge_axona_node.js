@@ -55,6 +55,7 @@ import { resolveFillArming, assertArmedModules } from './fill_arming.js';
 import { DirectoryFeed } from './directory_feed.js';
 import { resolveDoorReserve, reserveArming, doorRetryAfter } from './door_reserve.js';
 import { resolveMeshSample } from './mesh_sample.js';
+import { installObligedPeers } from './obliged_peers.js';
 import {
   resolveSocketBootstrap, mintDoorEpoch, reservedId, doorKey, parseDoorKey, isOwnDoorKey,
   gteVersion as sbGteVersion, SlidingBudget, RecentlyRetired, assertKernelSurfaces,
@@ -352,6 +353,10 @@ export class BridgeAxonaNode {
       await built.transport.start();                         // upstream handshake (none when mesh-only)
       this._composite.addSubtransport(built.transport);      // fans existing handlers onto it
       this._uplink = built;
+      // 2.205.0: the mesh asks the PEER which channels it may not retire. The
+      // kernel installs that reader on node.transport, which here is the outer
+      // composite; the mesh is this subtransport, so the bridge hands it over.
+      this._obligedInstalled = installObligedPeers(built.transport, this._peer, this._log);
       if (this._sb.on) this._wireDoorMesh(built.transport);  // socket-is-bootstrap v0.5
       this._log('uplink-up', { upstream: built.upstream, meshOnly: built.meshOnly === true });
       return built.upstream;
@@ -678,7 +683,7 @@ export class BridgeAxonaNode {
       let r = null; try { r = resolveDoorReserve(process.env); } catch { r = null; }
       return { on: !!r?.on, active: false, why: 'no-mesh', fraction: r?.fraction ?? null, source: r?.source ?? null };
     }
-    const out = { on: d.on, active: d.active, why: d.why, fraction: d.fraction, source: d.source };
+    const out = { on: d.on, active: d.active, why: d.why, fraction: d.fraction, source: d.source, protectionReader: this._obligedInstalled === true };
     if (!d.active) return out;
     const mesh = this._meshTransport()?.mesh;
     let rs = null, ls = null;
