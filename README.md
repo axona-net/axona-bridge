@@ -391,7 +391,7 @@ never federates (`BRIDGE_DIRECTORY=off`).
 The other guard still holds either way: `host()` was removed from the directory
 publisher in July, so a bridge never hosts a topic it was not routed to.
 
-See the [Services Guide](https://github.com/axona-net/axona-docs/blob/main/programmer-guide/Axona-Services-Guide-v4.48.0.md).
+See the [Services Guide](https://github.com/axona-net/axona-docs/blob/main/programmer-guide/Axona-Services-Guide-v4.176.1.md).
 
 ## License
 
